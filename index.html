@@ -37,8 +37,9 @@ h1{font-size:21px;letter-spacing:-.045em;font-weight:700;line-height:1.32;displa
 .github-save-body p{margin:0 0 12px}
 .github-save-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .github-save-body .border{display:inline-flex;text-decoration:none}
-.github-save-body textarea,.github-save-body input{width:100%;margin-bottom:8px}
-.github-save-body input{padding:8px;border:1px solid var(--line);border-radius:6px}
+.github-save-body textarea,.github-save-body input[type=password]{width:100%;margin-bottom:8px}
+.github-save-body input[type=password]{padding:8px;border:1px solid var(--line);border-radius:6px}
+.github-remember{display:flex;align-items:center;gap:7px;margin-bottom:12px}
 #draftSave{margin-top:8px}
 #warning{margin-top:10px;border:1px solid #eed4a2;background:#fffaed;border-radius:7px;padding:10px 15px;font-size:13px}
 .agenda{gap:9px;margin:15px 0;overflow:auto;white-space:nowrap;scrollbar-width:thin;padding-block:1px}
@@ -565,6 +566,7 @@ aside,.wide aside{display:none;position:fixed;top:0;right:0;max-width:440px;widt
    <textarea id="githubDeviceCommand" aria-label="GitHub 인증 명령" rows="6" readonly hidden></textarea>
    <p><label for="githubAuthToken">대시보드 연결 코드</label>
     <input id="githubAuthToken" type="password" maxlength="200" autocomplete="off" spellcheck="false"></p>
+   <label class="github-remember"><input id="githubRemember" type="checkbox" checked>이 브라우저에서 연결 유지</label>
   </div>
   <p id="githubConnectionStatus" role="status" hidden></p>
   <div class="github-save-actions">
@@ -1782,7 +1784,10 @@ const githubRepoApi='/repos/o225oe/K-Circular-Economy-Dashboard';
 const githubRepoId=1515301549;
 const githubApp={appId:6437596,installationId:198667190,clientId:'Iv23libl39igcOcliJcG'};
 const githubRequests=new Map();
-let githubConnection=null;
+const githubConnectionDb='k-circular-economy-dashboard-github';
+const githubConnectionLifetime=8*60*60*1000;
+const githubCodePattern=/^ghu_[A-Za-z0-9_]{20,}$/;
+let githubConnection=null,githubConnectionChannel=null,githubRestoring=false,githubConnectionVersion=0;
 let githubRevision,githubChecking=false,githubHasHistory=false;
 let meta,sections,entries,current,selectedReview,reviewView=null,onlyMemo=false,online=!collaboration,timer;
 const entryVersions=new Map();
@@ -1832,7 +1837,10 @@ function sync(){
   status.textContent=online?'공동 작업':'공유 상태 확인 중';
   if(stampField)stampField.textContent=message(current);
   pageStatus.textContent=message(draftSectionId);
-  const unavailable=id=>!pending[id]||!!conflicts[id]||busy.has(id)||githubRequests.get(id)?.committed===true;
+  const connectButton=$('githubConnection');
+  connectButton.textContent=githubRestoring?'GitHub 확인 중':githubConnection?'GitHub 연결됨':'GitHub 연결';
+  connectButton.disabled=githubRestoring;
+  const unavailable=id=>githubRestoring||!pending[id]||!!conflicts[id]||busy.has(id)||githubRequests.get(id)?.committed===true;
   if($('shareSave'))$('shareSave').disabled=unavailable(current);
   $('draftSave').hidden=!draftSectionId;
   $('draftSave').disabled=unavailable(draftSectionId);
@@ -1987,7 +1995,7 @@ function showGithubConnection(){
 }
 async function githubRequest(path,token,{method='GET',body}={}){
  const response=await fetch('https://api.github.com'+path,{
-  method,redirect:'error',credentials:'omit',cache:'no-store',
+  method,redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(12000),
   headers:{
    Accept:'application/vnd.github+json',
    Authorization:'Bearer '+token,
@@ -1998,38 +2006,132 @@ async function githubRequest(path,token,{method='GET',body}={}){
  if(!response.ok)throw Object.assign(Error('GitHub 요청 실패'),{status:response.status});
  return response.json();
 }
+async function verifyGithubConnection(token){
+ if(!githubCodePattern.test(token))throw Object.assign(Error('연결 코드 확인 실패'),{invalidConnection:true});
+ const installations=await githubRequest('/user/installations?per_page=2',token);
+ const installation=installations.installations.find(item=>item.id===githubApp.installationId&&item.app_id===githubApp.appId);
+ if(installations.total_count!==1||installation?.repository_selection!=='selected'||installation.permissions?.contents!=='write'){
+  throw Object.assign(Error('앱 권한 확인 실패'),{invalidConnection:true});
+ }
+ const [access,user]=await Promise.all([
+  githubRequest('/user/installations/'+githubApp.installationId+'/repositories?per_page=2',token),
+  githubRequest('/user',token)
+ ]);
+ if(access.total_count!==1||access.repositories[0]?.id!==githubRepoId||access.repositories[0].permissions?.push===false){
+  throw Object.assign(Error('저장소 권한 확인 실패'),{invalidConnection:true});
+ }
+ return {token,login:user.login};
+}
+function useGithubConnectionStore(mode,operation){
+ return new Promise((resolve,reject)=>{
+  const open=indexedDB.open(githubConnectionDb,1);
+  open.onupgradeneeded=()=>open.result.createObjectStore('sessions');
+  open.onerror=()=>reject(open.error);
+  open.onsuccess=()=>{
+   const db=open.result;
+   try{
+    const transaction=db.transaction('sessions',mode);
+    const request=operation(transaction.objectStore('sessions'));
+    transaction.oncomplete=()=>{db.close();resolve(request.result)};
+    transaction.onabort=()=>{db.close();reject(transaction.error||Error('브라우저 저장 오류'))};
+   }catch(error){db.close();reject(error)}
+  };
+ });
+}
+function githubConnectionCipher(iv){
+ return {name:'AES-GCM',iv,additionalData:new TextEncoder().encode(githubRepo+'|'+githubApp.appId+'|'+githubApp.installationId)};
+}
+async function rememberGithubConnection(token){
+ const id=crypto.randomUUID();
+ const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+ const iv=crypto.getRandomValues(new Uint8Array(12));
+ const encrypted=await crypto.subtle.encrypt(githubConnectionCipher(iv),key,new TextEncoder().encode(token));
+ const expiresAt=Date.now()+githubConnectionLifetime;
+ await useGithubConnectionStore('readwrite',store=>store.put({id,key,iv,encrypted,expiresAt},'current'));
+ return id;
+}
+function forgetGithubConnection(id=null){
+ return useGithubConnectionStore('readwrite',store=>{
+  if(id===null)return store.delete('current');
+  const saved=store.get('current');
+  saved.onsuccess=()=>{if(saved.result?.id===id)store.delete('current')};
+  return saved;
+ });
+}
+async function restoreGithubConnection(){
+ if(githubConnection||githubRestoring)return;
+ const version=githubConnectionVersion;
+ githubRestoring=true;sync();
+ let saved;
+ try{
+  saved=await useGithubConnectionStore('readonly',store=>store.get('current'));
+  if(!saved||version!==githubConnectionVersion)return;
+  if(!(saved.expiresAt>Date.now())){
+   await forgetGithubConnection(saved.id);
+   return;
+  }
+  let token;
+  try{
+   const decoded=await crypto.subtle.decrypt(githubConnectionCipher(saved.iv),saved.key,saved.encrypted);
+   token=new TextDecoder().decode(decoded);
+  }catch{
+   await forgetGithubConnection(saved.id);
+   return;
+  }
+  const connection=await verifyGithubConnection(token);
+  if(version===githubConnectionVersion)githubConnection={...connection,savedId:saved.id};
+ }catch(error){
+  if(saved&&version===githubConnectionVersion&&(error.status===401||error.invalidConnection)){
+   await forgetGithubConnection(saved.id).catch(()=>{});
+  }
+ }finally{
+  githubRestoring=false;sync();
+ }
+}
 async function connectGithub(event){
  event.preventDefault();
- const field=$('githubAuthToken'),button=$('githubAuthSubmit');
+ const field=$('githubAuthToken'),button=$('githubAuthSubmit'),remember=$('githubRemember').checked;
  const token=field.value.trim();field.value='';
- if(!/^ghu_[A-Za-z0-9_]{20,}$/.test(token)){
+ if(!githubCodePattern.test(token)){
   githubConnectionMessage('PowerShell에 표시된 대시보드 연결 코드를 입력해 주세요.');
   return;
  }
+ const version=++githubConnectionVersion;
  button.disabled=true;
  githubConnectionMessage('편집 권한을 확인하는 중입니다.');
  try{
-  const installations=await githubRequest('/user/installations?per_page=2',token);
-  const installation=installations.installations.find(item=>item.id===githubApp.installationId&&item.app_id===githubApp.appId);
-  if(installations.total_count!==1||installation?.repository_selection!=='selected'||installation.permissions?.contents!=='write')throw Error('앱 권한 확인 실패');
-  const [access,user]=await Promise.all([
-   githubRequest('/user/installations/'+githubApp.installationId+'/repositories?per_page=2',token),
-   githubRequest('/user',token)
-  ]);
-  if(access.total_count!==1||access.repositories[0]?.id!==githubRepoId||access.repositories[0].permissions?.push===false)throw Error('저장소 권한 확인 실패');
-  githubConnection={token,login:user.login};
-  $('githubConnection').textContent='GitHub 연결됨';
+  const connection=await verifyGithubConnection(token);
+  if(version!==githubConnectionVersion)return;
+  githubConnection=connection;sync();
+  let saved=true;
+  try{
+   if(remember)connection.savedId=await rememberGithubConnection(token);
+   else await forgetGithubConnection();
+  }catch{saved=false}
+  if(version!==githubConnectionVersion){
+   if(connection.savedId)await forgetGithubConnection(connection.savedId).catch(()=>{});
+   return;
+  }
   $('githubAuthorize').close();
-  notify('GitHub 편집 계정이 연결됐습니다. Commit을 눌러 저장하세요.');
+  notify(saved&&remember?'이 브라우저에 GitHub 연결을 저장했습니다.'
+   :saved?'GitHub가 연결됐습니다. Commit을 눌러 저장하세요.'
+   :'이 탭에서 GitHub가 연결됐습니다. 브라우저에 연결을 저장하지 못했습니다.');
  }catch{
   githubConnectionMessage('이 저장소에 편집 권한이 있는 GitHub 계정으로 다시 인증해 주세요.');
  }finally{
   button.disabled=false;
  }
 }
-function disconnectGithub(){
+function clearGithubConnection(){
+ githubConnectionVersion++;
  githubConnection=null;
- $('githubConnection').textContent='GitHub 연결';
+ sync();
+}
+async function disconnectGithub(){
+ clearGithubConnection();
+ try{await forgetGithubConnection()}
+ catch{notify('브라우저의 연결 기록을 지우지 못했습니다.')}
+ finally{githubConnectionChannel?.postMessage('disconnected')}
 }
 async function writeGithubEdit(id,request,token){
  const path=githubRepoApi+'/contents/_dashboard_edits/'+request.editId+'.json';
@@ -2047,10 +2149,10 @@ async function commitGithubSave(id){
  if(githubRequests.get(id)?.committed)return;
  const request=getGithubEdit(id);
  githubRequests.set(id,request);
- const {token}=githubConnection;
+ const connection=githubConnection;
  busy.add(id);sync();
  try{
-  await writeGithubEdit(id,request,token);
+  await writeGithubEdit(id,request,connection.token);
   if(githubRequests.get(id)===request){
    request.waiting=true;
    request.committed=true;
@@ -2058,7 +2160,10 @@ async function commitGithubSave(id){
   notify('GitHub에 커밋했습니다. 게시가 끝나면 공유 화면에 반영됩니다.');
  }catch(error){
   if(error.status===401){
-   disconnectGithub();
+   if(githubConnection===connection){
+    clearGithubConnection();
+    if(connection.savedId)await forgetGithubConnection(connection.savedId).catch(()=>{});
+   }
    notify('GitHub 연결이 만료되었습니다. 다시 연결해 주세요.');
   }else if(error.status===403||error.status===404){
    notify('새 대시보드 저장소의 편집 권한을 확인해 주세요.');
@@ -2655,9 +2760,16 @@ function initEvents(){
    $('githubConnection').onclick=()=>showGithubConnection();
    $('githubAuthForm').onsubmit=connectGithub;
    $('githubAuthDisconnect').onclick=()=>{
-    disconnectGithub();
     $('githubAuthorize').close();
+    disconnectGithub();
    };
+   if(typeof BroadcastChannel==='function'){
+    githubConnectionChannel=new BroadcastChannel(githubConnectionDb);
+    githubConnectionChannel.onmessage=event=>{
+     if(event.data==='disconnected')clearGithubConnection();
+    };
+   }
+   window.addEventListener('online',restoreGithubConnection);
    $('githubAuthCopy').onclick=async()=>{
     const command=githubDeviceCommand();
     try{
@@ -2763,6 +2875,7 @@ async function boot(){
     ?'GitHub 편집 계정을 연결한 뒤 Commit을 눌러 공유 화면에 저장하세요.'
     :'편집한 뒤 Commit을 누르고 GitHub에서 저장을 확인하세요.';
    $('history').lastChild.nodeValue='변경 기록';
+   if(githubApp.clientId)restoreGithubConnection();
    refreshGithubState();
    setInterval(refreshGithubState,10000);
   }

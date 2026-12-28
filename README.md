@@ -2,10 +2,12 @@
 
 연구개발계획서의 목차, 검토 메모, 초안 미리보기를 확인하는 대시보드입니다.
 
-## 대시보드 열기
+## 대시보드 보기
 
-[index.html](index.html)을 내려받아 브라우저에서 엽니다.
+[공개 대시보드](https://o225oe.github.io/K-Circular-Economy-Dashboard/)를 브라우저에서 엽니다.
 
-## 파일 수정하기
+## 편집
 
-공동 작업자는 저장소에서 index.html을 수정하고 변경을 커밋할 수 있습니다. 브라우저에서 입력한 메모와 진행 상태는 새로고침하면 초기화됩니다.
+[Pages CMS](https://app.pagescms.org/github/o225oe/K-Circular-Economy-Dashboard)에서 **검토 메모와 진행 상태**를 열고 목차를 선택합니다. 담당, 우선순위, 진행 상태와 항목 메모를 수정한 뒤 저장합니다. 편집자는 Pages CMS의 **Collaborators**에서 초대할 수 있습니다.
+
+편집한 내용은 main 브랜치에 저장됩니다. GitHub Actions가 대시보드를 새로 빌드해 gh-pages 브랜치에 반영하면 공개 페이지가 갱신됩니다.

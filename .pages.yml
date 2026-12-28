@@ -1,0 +1,42 @@
+content:
+  - name: reviews
+    label: 검토 메모와 진행 상태
+    type: collection
+    path: _cms_reviews
+    format: json
+    subfolders: false
+    operations: false
+    view:
+      primary: title
+      fields: [title, status, priority, owner]
+      sort: [id, title]
+      default:
+        sort: id
+        order: asc
+    fields:
+      - name: id
+        label: 항목 번호
+        type: number
+        readonly: true
+      - name: title
+        label: 목차
+        type: string
+        readonly: true
+      - name: status
+        label: 진행 상태
+        type: select
+        options:
+          placeholder: 미지정
+          values: [검토 전, 보완 필요, 자료 대기, 진행 중, 완료]
+      - name: priority
+        label: 우선순위
+        type: select
+        options:
+          placeholder: 미지정
+          values: [긴급, 중요, 일반]
+      - name: owner
+        label: 담당
+        type: string
+      - name: memo
+        label: 항목 메모
+        type: text

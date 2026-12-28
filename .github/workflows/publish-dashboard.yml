@@ -1,0 +1,36 @@
+name: Build and publish dashboard
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: dashboard-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build dashboard
+        run: python3 scripts/build_dashboard.py "$RUNNER_TEMP/dashboard-site" --revision "$GITHUB_SHA"
+      - name: Publish to gh-pages
+        run: |
+          git fetch --no-tags origin gh-pages
+          git worktree add --detach "$RUNNER_TEMP/live-site" FETCH_HEAD
+          cp "$RUNNER_TEMP/dashboard-site/index.html" "$RUNNER_TEMP/live-site/index.html"
+          cp "$RUNNER_TEMP/dashboard-site/.nojekyll" "$RUNNER_TEMP/live-site/.nojekyll"
+          git -C "$RUNNER_TEMP/live-site" add -- index.html .nojekyll
+          if ! git -C "$RUNNER_TEMP/live-site" diff --cached --quiet; then
+            git -C "$RUNNER_TEMP/live-site" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Publish dashboard from $GITHUB_SHA"
+            git -C "$RUNNER_TEMP/live-site" push origin HEAD:refs/heads/gh-pages
+          fi
+      - name: Request GitHub Pages build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent

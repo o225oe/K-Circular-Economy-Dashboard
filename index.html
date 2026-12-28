@@ -33,6 +33,12 @@ h1{font-size:21px;letter-spacing:-.045em;font-weight:700;line-height:1.32;displa
 #sync:before{content:'';width:7px;height:7px;border-radius:50%;background:#82b6ff}
 #sync.error{color:#ffcebd;cursor:pointer}
 #sync.error:before{background:#ffa175}
+.github-save-body{padding:16px 20px}
+.github-save-body p{margin:0 0 12px}
+.github-save-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.github-save-body .border{display:inline-flex;text-decoration:none}
+.github-save-body textarea{width:100%;margin-bottom:8px}
+#draftSave{margin-top:8px}
 #warning{margin-top:10px;border:1px solid #eed4a2;background:#fffaed;border-radius:7px;padding:10px 15px;font-size:13px}
 .agenda{gap:9px;margin:15px 0;overflow:auto;white-space:nowrap;scrollbar-width:thin;padding-block:1px}
 .agenda .caption{display:flex;gap:8px;align-items:center;font-size:15px;letter-spacing:-.04em;margin-right:5px}
@@ -519,12 +525,28 @@ aside,.wide aside{display:none;position:fixed;top:0;right:0;max-width:440px;widt
    <button type="button" id="draftResolve" class="conflict" hidden>다른 변경과 비교하기</button>
    <div class="smallLine"><label for="draftPageMemo">항목 메모</label><span id="draftPageMemoStatus" class="tiny">새로고침 시 초기화</span></div>
    <textarea id="draftPageMemo" placeholder="이 항목에 남길 메모를 입력하세요." maxlength="30000" spellcheck="false"></textarea>
+   <button class="border" id="draftSave" type="button" hidden>공유 저장</button>
   </div>
  </section>
 </div>
 </dialog>
 <dialog id="log"><div class="modalbar"><strong>변경 기록</strong><button class="square" data-close="log" data-icon="x" aria-label="닫기"></button></div><div id="events"></div></dialog>
 <dialog id="dispute"><div class="modalbar"><strong>같은 항목에 새 변경이 있습니다</strong><button class="square" data-close="dispute" data-icon="x" aria-label="닫기"></button></div><div id="compare"></div></dialog>
+<dialog id="githubSave" aria-labelledby="githubSaveTitle">
+ <div class="modalbar"><strong id="githubSaveTitle">공유 저장</strong><button type="button" class="square" data-close="githubSave" data-icon="x" aria-label="닫기"></button></div>
+ <div class="github-save-body">
+  <p>GitHub에서 <strong>Commit changes</strong>를 눌러 main에 저장을 확인하세요.</p>
+  <div id="githubLongEdit" hidden>
+   <p>아래 내용을 복사해 GitHub 편집 칸에 붙여넣으세요.</p>
+   <label for="githubEditText" class="tiny">GitHub에 저장할 변경 내용</label>
+   <textarea id="githubEditText" rows="5" readonly></textarea>
+  </div>
+  <div class="github-save-actions">
+   <button id="githubCopy" class="border" type="button" hidden>변경 내용 복사</button>
+   <a id="githubCommit" class="border" target="_blank" rel="noopener noreferrer">GitHub에서 저장 확인</a>
+  </div>
+ </div>
+</dialog>
 <div id="toast" hidden role="status"></div>
 <script>
 'use strict';
@@ -1728,6 +1750,10 @@ const isSmall=()=>matchMedia('(max-width:1100px)').matches;
 const statuses=['검토 전','보완 필요','자료 대기','진행 중','완료'], priorities=['긴급','중요','일반'];
 const labels={'문안 승인':'문안 승인','메모':'메모',memo:'메모',owner:'담당',priority:'우선순위',status:'상태',checks:'확인 항목'};
 const collaboration=document.documentElement.dataset.collaboration==='on';
+const githubEditor=document.documentElement.dataset.dashboardEditor==='github';
+const githubRepo='https://github.com/o225oe/K-Circular-Economy-Dashboard';
+const githubRequests=new Map();
+let githubRevision,githubChecking=false,githubHasHistory=false;
 let meta,sections,entries,current,selectedReview,reviewView=null,onlyMemo=false,online=!collaboration,timer;
 const entryVersions=new Map();
 let updateVersion=0,updatesController;
@@ -1764,6 +1790,24 @@ async function api(route,body,signal){
 function notify(str){$('toast').textContent=str;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,2700)}
 function sync(){
  const status=$('sync'),stampField=$('stamp'),pageStatus=$('draftPageMemoStatus');
+ if(githubEditor){
+  const message=id=>{
+   if(conflicts[id])return '다른 변경과 비교해 주세요';
+   const p=pending[id];
+   if(!p)return '공유 메모';
+   const request=githubRequests.get(id);
+   return request&&eq(request.snap.patch,p.patch)?'GitHub 저장 및 게시 대기':'저장할 변경 있음';
+  };
+  status.textContent=online?'공동 작업':'공유 상태 확인 중';
+  if(stampField)stampField.textContent=message(current);
+  pageStatus.textContent=message(draftSectionId);
+  if($('shareSave'))$('shareSave').disabled=!pending[current]||!!conflicts[current];
+  $('draftSave').hidden=!draftSectionId;
+  $('draftSave').disabled=!pending[draftSectionId]||!!conflicts[draftSectionId];
+  if($('resolve'))$('resolve').hidden=!conflicts[current];
+  $('draftResolve').hidden=!conflicts[draftSectionId];
+  return;
+ }
  if(!collaboration){
   status.textContent='원본에 반영 안 됨';
   status.title='새로고침하면 공유받은 상태로 돌아갑니다.';
@@ -1782,6 +1826,7 @@ function sync(){
 }
 function showWarning(){ $('warning').hidden=true }
 function scheduleSave(id,delay){
+ if(githubEditor)return;
  clearTimeout(sendTimers[id]);
  sendTimers[id]=setTimeout(()=>save(id),delay);
 }
@@ -1789,6 +1834,15 @@ function edit(k,v,soon=true,id=current){
  const p=pending[id]??={base:{},patch:{}};
  if(!(k in p.base))p.base[k]=by(id)[k];
  p.patch[k]=v;
+ if(githubEditor&&eq(v,by(id)[k])){
+  delete p.patch[k];delete p.base[k];
+  if(conflicts[id]){
+   const fields=conflicts[id].filter(name=>name!==k);
+   if(fields.length)conflicts[id]=fields;
+   else delete conflicts[id];
+  }
+  if(!Object.keys(p.patch).length)delete pending[id];
+ }
  sync();paint();
  if(id===current&&k==='priority')$('prio').className=prioClass(v);
  if(id===current&&k==='checks'&&$('checked'))$('checked').textContent=v.filter(Boolean).length+' / '+v.length;
@@ -1799,9 +1853,24 @@ function applyEntry({id,version,entry}){
  entries[id]=entry;entryVersions.set(id,version);
  return true;
 }
-async function save(id){
+function markSaved(id,snap,entry){
+ const left=pending[id];
+ if(!left)return;
+ for(const k of Object.keys(snap.patch)){
+  if(!(k in left.patch))continue;
+  if(eq(left.patch[k],snap.patch[k])){delete left.base[k];delete left.patch[k]}
+  else left.base[k]=entry[k];
+ }
+ if(Object.keys(left.patch).length)scheduleSave(id,140);
+ else delete pending[id];
+}
+async function save(id,manual=false){
  id=Number(id);clearTimeout(sendTimers[id]);
  if(busy.has(id)||!pending[id]||conflicts[id])return;
+ if(githubEditor){
+  if(manual)prepareGithubSave(id);
+  return;
+ }
  const snap=structuredClone(pending[id]);busy.add(id);
  try{
   const res=await api('save',{id,...snap});
@@ -1810,18 +1879,68 @@ async function save(id){
   if(res.conflict?.length){
    conflicts[id]=res.conflict;
   }else{
-   const left=pending[id];
-   for(const k of Object.keys(snap.patch)){
-    if(eq(left.patch[k],snap.patch[k])){delete left.base[k];delete left.patch[k]}
-    else left.base[k]=res.entry[k];
-   }
-   if(Object.keys(left.patch).length)scheduleSave(id,140);
-   else delete pending[id];
+   markSaved(id,snap,res.entry);
   }
   paint();syncFields();
  }catch{
   if(collaboration){online=false;scheduleSave(id,1500)}
  }finally{busy.delete(id);sync()}
+}
+function prepareGithubSave(id){
+ const dialog=$('githubSave'),commit=$('githubCommit');
+ const snap=structuredClone(pending[id]),editId=crypto.randomUUID();
+ const text=JSON.stringify({id,...snap},null,2)+'\n';
+ const query=new URLSearchParams({filename:'_dashboard_edits/'+editId+'.json',value:text});
+ const long=query.toString().length>6500;
+ if(long)query.delete('value');
+ $('githubLongEdit').hidden=$('githubCopy').hidden=!long;
+ $('githubEditText').value=long?text:'';
+ commit.href=githubRepo+'/new/main?'+query;
+ commit.onclick=()=>{
+  githubRequests.set(id,{editId,snap});
+  dialog.close();sync();
+  notify('GitHub에서 저장을 확인하면 공동 작업 화면에 반영됩니다.');
+ };
+ dialog.showModal();
+}
+async function refreshGithubState(){
+ if(document.hidden||githubChecking)return;
+ githubChecking=true;
+ try{
+  const url=new URL('dashboard-state.json',location.href);
+  url.searchParams.set('t',Math.floor(Date.now()/10000));
+  const response=await fetch(url,{cache:'no-store'});
+  if(!response.ok)throw Error('공유 상태 확인 실패');
+  const next=await response.json();
+  if(!next.entries||!next.results||typeof next.revision!=='string')throw Error('공유 상태 형식 오류');
+  online=true;
+  if(githubRevision!==next.revision){
+   entries=next.entries;
+   githubRevision=next.revision;
+   githubHasHistory=Object.keys(next.results).length>0;
+   for(const [id,request] of githubRequests){
+    const result=next.results[request.editId];
+    if(!result)continue;
+    githubRequests.delete(id);
+    if(result.state==='saved'){
+     changes.unshift({at:entries[id].updated,id,before:request.snap.base,after:request.snap.patch});
+     markSaved(id,request.snap,entries[id]);
+     notify('공유 저장이 반영됐습니다.');
+    }else if(result.state==='conflict'&&pending[id]){
+     const fields=result.fields.filter(k=>k in pending[id].patch);
+     if(fields.length)conflicts[id]=fields;
+    }else if(result.state==='invalid'){
+     notify('저장할 변경 내용을 확인해 주세요.');
+    }
+   }
+   paint();syncFields();
+  }
+ }catch{
+  online=false;
+ }finally{
+  githubChecking=false;
+  sync();
+ }
 }
 function syncFields(){
  const e=data(current);
@@ -1838,7 +1957,7 @@ function syncFields(){
  }
 }
 function poll(){
- if(collaboration)Object.keys(pending).forEach(save);
+ if(collaboration)Object.keys(pending).forEach(id=>save(id));
 }
 async function connectUpdates(){
  updatesController=new AbortController();
@@ -1878,9 +1997,11 @@ function compare(id){
    else{delete p.base[k];delete p.patch[k]}
   }
   delete conflicts[id];
-  if(Object.keys(p.patch).length)save(id);
-  else delete pending[id];
-  dialog.close();paint();syncFields();sync();
+  dialog.close();
+  if(Object.keys(p.patch).length){
+   if(!githubEditor||keep)save(id,keep);
+  }else delete pending[id];
+  paint();syncFields();sync();
  };
  $('useShared').onclick=()=>resolve(false);
  $('keepMine').onclick=()=>resolve(true);
@@ -2155,7 +2276,8 @@ function detail(){
  (r.tasks.length?'<div class="checks">'+r.tasks.map((v,i)=>'<label><input type="checkbox" '+(e.checks[i]?'checked':'')+' data-check="'+i+'"><span>'+esc(v)+'</span></label>').join('')+'</div>':'')+'</div>'
  }
  html+='<div class="detail notes"><div class="smallLine"><label for="memo">메모</label><button class="smallLink" id="copy" title="항목과 메모, 미확인 사항을 클립보드로 복사">'+icon('copy')+'논의 내용 복사</button></div>'+
- '<textarea rows="4" id="memo" maxlength="30000" placeholder="논의할 내용이나 다음 할 일을 남기세요." spellcheck="false"></textarea><div class="smallLine"><span class="tiny" id="stamp"></span><button id="myhistory" class="smallLink">'+(collaboration?'변경 기록':'체험 기록')+'</button></div></div>';
+ '<textarea rows="4" id="memo" maxlength="30000" placeholder="논의할 내용이나 다음 할 일을 남기세요." spellcheck="false"></textarea><div class="smallLine"><span class="tiny" id="stamp"></span><div class="github-save-actions"><button id="myhistory" class="smallLink">'+(collaboration||githubEditor?'변경 기록':'체험 기록')+'</button>'+
+  (githubEditor?'<button class="border" id="shareSave" type="button">공유 저장</button>':'')+'</div></div></div>';
  if(r.links.length)html+='<div class="detail"><div class="smallLine"><h3>연결된 항목</h3></div><div class="related">'+r.links.map(i=>'<button data-go="'+i+'" title="'+esc(section(i).title)+'">'+esc(name(i))+'</button>').join('')+'</div></div>';
  $('inspector').innerHTML=html;
  if(hasDoc(id)&&reviewing){
@@ -2172,6 +2294,7 @@ function detail(){
   const c=[...data(id).checks];c[Number(el.dataset.check)]=el.checked;edit('checks',c)
  });
  $('myhistory').onclick=()=>historyLog(id);
+ if(githubEditor)$('shareSave').onclick=()=>save(id,true);
  $('copy').onclick=async()=>{
   const e=data(id);
   const text=['연구개발계획서 초안 · '+context(id),r.title,[e.priority,e.status,e.owner].filter(Boolean).join(' · '),e.memo.trim(),...r.tasks.filter((_,i)=>!e.checks[i]).map(t=>'• '+t)].filter(Boolean).join('\n');
@@ -2205,13 +2328,14 @@ function format(k,v,id){
  return k==='checks'?v.map((x,i)=>x?section(id).tasks[i]:'').filter(Boolean).join(', ')||'없음':v||'없음'
 }
 async function historyLog(id){
- $('log').querySelector('strong').textContent=collaboration?(id?'이 항목의 변경 기록':'공동 작업 변경 기록'):(id?'이 항목의 체험 기록':'이 화면에서 변경한 기록');
+ $('log').querySelector('strong').textContent=(collaboration||githubEditor)?(id?'이 항목의 변경 기록':'공동 작업 변경 기록'):(id?'이 항목의 체험 기록':'이 화면에서 변경한 기록');
  $('events').innerHTML='<div class="empty">확인 중</div>';$('log').showModal();
  try{
   const arr=(await api('history')).filter(t=>!id||t.id===id);
-  $('events').innerHTML=arr.map(v=>'<div class="event"><time>'+stamp(v.at)+'</time><button data-go="'+v.id+'">'+esc(section(v.id).title)+'</button>'+
+  const historyLink=githubHasHistory?'<div class="event"><a href="'+githubRepo+'/commits/main/_dashboard_edits" target="_blank" rel="noopener noreferrer">GitHub 변경 기록 보기</a></div>':'';
+  $('events').innerHTML=historyLink+(arr.map(v=>'<div class="event"><time>'+stamp(v.at)+'</time><button data-go="'+v.id+'">'+esc(section(v.id).title)+'</button>'+
    Object.entries(v.after).map(([k,val])=>'<p><b>'+labels[k]+'</b>　'+esc(format(k,v.before[k],v.id))+' → '+esc(format(k,val,v.id))+'</p>').join('')+'</div>').join('')||
-   '<div class="empty">아직 변경 기록이 없습니다.</div>';
+   (historyLink?'':'<div class="empty">아직 변경 기록이 없습니다.</div>'));
  }catch{$('events').innerHTML='<div class="empty">저장 파일을 확인할 수 없습니다.</div>'}
 }
 function openReviewView(groupKey='',tag='',id=null){
@@ -2358,6 +2482,13 @@ function initEvents(){
  $('returnToToc').onclick=closeReviewView;
  $('wide').onclick=()=>wide(!layout.classList.contains('wide'));
  $('history').onclick=()=>historyLog(null);
+ if(githubEditor){
+  $('draftSave').onclick=()=>{if(draftSectionId)save(draftSectionId,true)};
+  $('githubCopy').onclick=async()=>{
+   try{await writeClipboard($('githubEditText').value);notify('변경 내용을 복사했습니다.')}
+   catch{$('githubEditText').select()}
+  };
+ }
  $('draftPageNumber').max=draftPreviewIndex.pageCount;
  $('draftPageCount').textContent='/ '+draftPreviewIndex.pageCount;
  $('draftPrev').onclick=()=>displayDraftPage(draftPage-1);
@@ -2417,9 +2548,12 @@ function initEvents(){
   if(!document.querySelector('dialog[open]')&&ev.key==='Escape')layout.classList.remove('detailOpen');
  });
  window.addEventListener('beforeunload',e=>{
-  if(Object.keys(pending).length){Object.keys(pending).forEach(save);e.preventDefault();e.returnValue=''}
+  if(Object.keys(pending).length){Object.keys(pending).forEach(id=>save(id));e.preventDefault();e.returnValue=''}
  });
- document.addEventListener('visibilitychange',()=>{if(document.hidden)Object.keys(pending).forEach(save);else poll()});
+ document.addEventListener('visibilitychange',()=>{
+  if(githubEditor){if(!document.hidden)refreshGithubState();return}
+  if(document.hidden)Object.keys(pending).forEach(id=>save(id));else poll();
+ });
  window.addEventListener('pagehide',()=>updatesController?.abort());
  window.addEventListener('pageshow',ev=>{if(ev.persisted&&updatesController?.signal.aborted)connectUpdates()});
 }
@@ -2438,8 +2572,14 @@ async function boot(){
   }
   initEvents();paint();detail();showWarning();
   if(collaboration){updateVersion=pack.version;connectUpdates()}
+  if(githubEditor){
+   $('how').textContent='대시보드에서 편집한 뒤 GitHub에서 저장을 확인하세요.';
+   $('history').lastChild.nodeValue='변경 기록';
+   refreshGithubState();
+   setInterval(refreshGithubState,10000);
+  }
   window.addEventListener('hashchange',()=>{const match=/^#(?:approved|draft)-([0-9]+)$/.exec(location.hash);if(match&&hasDoc(+match[1]))launchProof(+match[1]);else if(reviewing)clearFilters()});
-  Object.keys(pending).forEach(save)
+  Object.keys(pending).forEach(id=>save(id))
  }catch(e){
   console.error(e);$('sync').textContent='연결 확인';$('warning').hidden=false;
   $('warning').textContent=collaboration?'공동 작업 서버에 연결할 수 없습니다. 접속 주소를 다시 열어 주세요.':'파일을 내려받은 뒤 Chrome 또는 Edge에서 다시 열어 주세요.';

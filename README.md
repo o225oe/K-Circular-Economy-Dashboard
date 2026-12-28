@@ -1,15 +1,11 @@
 # K-Circular-Economy-Dashboard
 
-연구개발계획서의 목차, 검토 메모, 초안 미리보기를 확인하는 대시보드입니다.
+[연구개발계획서 대시보드](https://o225oe.github.io/K-Circular-Economy-Dashboard/)에서 목차, 검토 메모와 초안 미리보기를 확인할 수 있습니다.
 
-## 대시보드 보기
+## 함께 편집하기
 
-[공개 대시보드](https://o225oe.github.io/K-Circular-Economy-Dashboard/)를 브라우저에서 엽니다.
+1. [대시보드](https://o225oe.github.io/K-Circular-Economy-Dashboard/)에서 항목을 열고 메모, 진행 상태, 우선순위 또는 담당을 수정합니다. 초안 미리보기 오른쪽에서도 메모를 편집할 수 있습니다.
+2. **공유 저장**을 누르고 **GitHub에서 저장 확인**을 선택합니다. GitHub에 로그인한 뒤 **Commit changes**에서 main에 커밋을 확인합니다.
+3. GitHub Pages 게시가 끝나면 대시보드에 변경이 자동으로 반영됩니다. 같은 필드를 다른 사람이 먼저 바꿨다면 **다른 변경과 비교하기**에서 저장할 값을 고릅니다.
 
-## 편집
-
-[검토 항목 편집](https://app.pagescms.org/github/o225oe/K-Circular-Economy-Dashboard/main/collection/reviews)에서 목차를 선택합니다. 담당, 우선순위, 진행 상태와 항목 메모를 수정한 뒤 **Save**를 누릅니다.
-
-[공동 편집자 초대](https://app.pagescms.org/github/o225oe/K-Circular-Economy-Dashboard/main/collaborators)에서 상대가 Pages CMS에 로그인할 이메일로 초대합니다.
-
-편집한 내용은 main 브랜치에 저장됩니다. GitHub Actions가 대시보드를 새로 빌드해 gh-pages 브랜치에 반영하면 공개 페이지가 갱신됩니다.
+저장소 관리자는 [GitHub 공동 작업자 설정](https://github.com/o225oe/K-Circular-Economy-Dashboard/settings/access)에서 편집자의 GitHub 계정을 초대할 수 있습니다.

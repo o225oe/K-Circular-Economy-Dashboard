@@ -572,6 +572,7 @@ aside,.wide aside{display:none;position:fixed;top:0;right:0;max-width:440px;widt
   <div class="github-save-actions">
    <button id="githubAuthSubmit" type="submit" class="border">연결</button>
    <button id="githubAuthDisconnect" type="button" class="border" hidden>연결 해제</button>
+   <button id="githubAuthManual" type="button" class="border" hidden>GitHub에서 직접 저장</button>
   </div>
  </form>
 </dialog>
@@ -1787,7 +1788,7 @@ const githubRequests=new Map();
 const githubConnectionDb='k-circular-economy-dashboard-github';
 const githubConnectionLifetime=8*60*60*1000;
 const githubCodePattern=/^ghu_[A-Za-z0-9_]{20,}$/;
-let githubConnection=null,githubConnectionChannel=null,githubRestoring=false,githubConnectionVersion=0;
+let githubConnection=null,githubConnectionChannel=null,githubRestoring=false,githubConnectionVersion=0,githubConnectItem=null;
 let githubRevision,githubChecking=false,githubHasHistory=false;
 let meta,sections,entries,current,selectedReview,reviewView=null,onlyMemo=false,online=!collaboration,timer;
 const entryVersions=new Map();
@@ -1910,6 +1911,7 @@ async function save(id,manual=false){
  if(githubEditor){
   if(!manual)return;
   if(githubConnection)await commitGithubSave(id);
+  else if(githubApp.clientId)showGithubConnection(id);
   else prepareGithubSave(id);
   return;
  }
@@ -1985,13 +1987,18 @@ function githubConnectionMessage(message=''){
  $('githubConnectionStatus').textContent=message;
  $('githubConnectionStatus').hidden=!message;
 }
-function showGithubConnection(){
+function showGithubConnection(id=null){
+ const dialog=$('githubAuthorize');
+ if(dialog.open)return;
+ githubConnectItem=id;
  $('githubAuthFields').hidden=$('githubAuthSubmit').hidden=!!githubConnection;
+ $('githubAuthSubmit').textContent=id===null?'연결':'연결하고 Commit';
  $('githubAuthDisconnect').hidden=!githubConnection;
+ $('githubAuthManual').hidden=id===null;
  $('githubAuthToken').value='';
  $('githubDeviceCommand').hidden=true;
  githubConnectionMessage(githubConnection?githubConnection.login+' 계정이 연결됐습니다.':'');
- $('githubAuthorize').showModal();
+ dialog.showModal();
 }
 async function githubRequest(path,token,{method='GET',body}={}){
  const response=await fetch('https://api.github.com'+path,{
@@ -2097,6 +2104,8 @@ async function connectGithub(event){
   return;
  }
  const version=++githubConnectionVersion;
+ const item=githubConnectItem;
+ const dialog=$('githubAuthorize');
  button.disabled=true;
  githubConnectionMessage('편집 권한을 확인하는 중입니다.');
  try{
@@ -2112,10 +2121,12 @@ async function connectGithub(event){
    if(connection.savedId)await forgetGithubConnection(connection.savedId).catch(()=>{});
    return;
   }
-  $('githubAuthorize').close();
+  const commitAfterConnection=item!==null&&dialog.open&&githubConnectItem===item;
+  dialog.close();
   notify(saved&&remember?'이 브라우저에 GitHub 연결을 저장했습니다.'
-   :saved?'GitHub가 연결됐습니다. Commit을 눌러 저장하세요.'
+   :saved?'GitHub 편집 계정이 연결됐습니다.'
    :'이 탭에서 GitHub가 연결됐습니다. 브라우저에 연결을 저장하지 못했습니다.');
+  if(commitAfterConnection)await save(item,true);
  }catch{
   githubConnectionMessage('이 저장소에 편집 권한이 있는 GitHub 계정으로 다시 인증해 주세요.');
  }finally{
@@ -2762,6 +2773,11 @@ function initEvents(){
    $('githubAuthDisconnect').onclick=()=>{
     $('githubAuthorize').close();
     disconnectGithub();
+   };
+   $('githubAuthManual').onclick=()=>{
+    const item=githubConnectItem;
+    $('githubAuthorize').close();
+    if(item!==null&&pending[item]&&!busy.has(item)&&!conflicts[item])prepareGithubSave(item);
    };
    if(typeof BroadcastChannel==='function'){
     githubConnectionChannel=new BroadcastChannel(githubConnectionDb);

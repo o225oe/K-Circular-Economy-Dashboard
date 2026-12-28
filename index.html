@@ -525,7 +525,7 @@ aside,.wide aside{display:none;position:fixed;top:0;right:0;max-width:440px;widt
    <button type="button" id="draftResolve" class="conflict" hidden>다른 변경과 비교하기</button>
    <div class="smallLine"><label for="draftPageMemo">항목 메모</label><span id="draftPageMemoStatus" class="tiny">새로고침 시 초기화</span></div>
    <textarea id="draftPageMemo" placeholder="이 항목에 남길 메모를 입력하세요." maxlength="30000" spellcheck="false"></textarea>
-   <button class="border" id="draftSave" type="button" hidden>공유 저장</button>
+   <button class="border" id="draftSave" type="button" title="GitHub에서 변경 사항 커밋" hidden>Commit</button>
   </div>
  </section>
 </div>
@@ -533,7 +533,7 @@ aside,.wide aside{display:none;position:fixed;top:0;right:0;max-width:440px;widt
 <dialog id="log"><div class="modalbar"><strong>변경 기록</strong><button class="square" data-close="log" data-icon="x" aria-label="닫기"></button></div><div id="events"></div></dialog>
 <dialog id="dispute"><div class="modalbar"><strong>같은 항목에 새 변경이 있습니다</strong><button class="square" data-close="dispute" data-icon="x" aria-label="닫기"></button></div><div id="compare"></div></dialog>
 <dialog id="githubSave" aria-labelledby="githubSaveTitle">
- <div class="modalbar"><strong id="githubSaveTitle">공유 저장</strong><button type="button" class="square" data-close="githubSave" data-icon="x" aria-label="닫기"></button></div>
+ <div class="modalbar"><strong id="githubSaveTitle">Commit</strong><button type="button" class="square" data-close="githubSave" data-icon="x" aria-label="닫기"></button></div>
  <div class="github-save-body">
   <p>GitHub에서 <strong>Commit changes</strong>를 눌러 main에 저장을 확인하세요.</p>
   <div id="githubLongEdit" hidden>
@@ -1888,7 +1888,9 @@ async function save(id,manual=false){
 }
 function prepareGithubSave(id){
  const dialog=$('githubSave'),commit=$('githubCommit');
- const snap=structuredClone(pending[id]),editId=crypto.randomUUID();
+ const snap=structuredClone(pending[id]);
+ const previous=githubRequests.get(id);
+ const editId=previous&&eq(previous.snap,snap)?previous.editId:crypto.randomUUID();
  const text=JSON.stringify({id,...snap},null,2)+'\n';
  const query=new URLSearchParams({filename:'_dashboard_edits/'+editId+'.json',value:text});
  const long=query.toString().length>6500;
@@ -1898,10 +1900,12 @@ function prepareGithubSave(id){
  commit.href=githubRepo+'/new/main?'+query;
  commit.onclick=()=>{
   githubRequests.set(id,{editId,snap});
-  dialog.close();sync();
+  if(dialog.open)dialog.close();
+  sync();
   notify('GitHub에서 저장을 확인하면 공동 작업 화면에 반영됩니다.');
  };
- dialog.showModal();
+ if(long)dialog.showModal();
+ else commit.click();
 }
 async function refreshGithubState(){
  if(document.hidden||githubChecking)return;
@@ -2277,7 +2281,7 @@ function detail(){
  }
  html+='<div class="detail notes"><div class="smallLine"><label for="memo">메모</label><button class="smallLink" id="copy" title="항목과 메모, 미확인 사항을 클립보드로 복사">'+icon('copy')+'논의 내용 복사</button></div>'+
  '<textarea rows="4" id="memo" maxlength="30000" placeholder="논의할 내용이나 다음 할 일을 남기세요." spellcheck="false"></textarea><div class="smallLine"><span class="tiny" id="stamp"></span><div class="github-save-actions"><button id="myhistory" class="smallLink">'+(collaboration||githubEditor?'변경 기록':'체험 기록')+'</button>'+
-  (githubEditor?'<button class="border" id="shareSave" type="button">공유 저장</button>':'')+'</div></div></div>';
+  (githubEditor?'<button class="border" id="shareSave" type="button" title="GitHub에서 변경 사항 커밋">Commit</button>':'')+'</div></div></div>';
  if(r.links.length)html+='<div class="detail"><div class="smallLine"><h3>연결된 항목</h3></div><div class="related">'+r.links.map(i=>'<button data-go="'+i+'" title="'+esc(section(i).title)+'">'+esc(name(i))+'</button>').join('')+'</div></div>';
  $('inspector').innerHTML=html;
  if(hasDoc(id)&&reviewing){
@@ -2573,7 +2577,7 @@ async function boot(){
   initEvents();paint();detail();showWarning();
   if(collaboration){updateVersion=pack.version;connectUpdates()}
   if(githubEditor){
-   $('how').textContent='대시보드에서 편집한 뒤 GitHub에서 저장을 확인하세요.';
+   $('how').textContent='편집한 뒤 Commit을 누르고 GitHub에서 저장을 확인하세요.';
    $('history').lastChild.nodeValue='변경 기록';
    refreshGithubState();
    setInterval(refreshGithubState,10000);
